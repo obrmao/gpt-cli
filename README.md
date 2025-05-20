@@ -6,7 +6,7 @@ Command-line interface for ChatGPT Claude and Bard.
 
 ## Features
 
-### **Coming soon** - Code Interpreter support https://github.com/kharvd/gpt-cli/pull/37
+### **Experimental** - Code Interpreter support (via Docker, primarily for OpenAI models)
 
 - **Command-Line Interface**: Interact with ChatGPT or Claude directly from your terminal.
 - **Model Customization**: Override the default model, temperature, and top_p values for each assistant, giving you fine-grained control over the AI's behavior.
@@ -17,6 +17,81 @@ Command-line interface for ChatGPT Claude and Bard.
 - **Predefined Messages**: Set up predefined messages for your custom assistants to establish context or role-play scenarios.
 - **Multiple Assistants**: Easily switch between different assistants, including general, dev, and custom assistants defined in the config file.
 - **Flexible Configuration**: Define your assistants, model parameters, and API key in a YAML configuration file, allowing for easy customization and management.
+
+## Code Interpreter
+
+This tool includes an experimental Code Interpreter feature that allows language models (primarily OpenAI's models that support function calling) to execute Python code in a sandboxed Docker environment.
+
+**Security Warning:** Letting an LLM execute arbitrary code is potentially unsafe. This feature runs the code execution environment within a Docker container for isolation. Use at your own risk and only with models you trust. Ensure your Docker setup is secure.
+
+### How it Works
+- When an assistant with code execution enabled makes a request to run Python code, `gpt-cli` uses OpenAI's function/tool calling capabilities.
+- The Python code is executed in an IPython kernel running inside a dedicated Docker container.
+- Results from the code execution, including text output, errors, and images (e.g., Matplotlib plots), are sent back to the model.
+- For image display, `imgcat` is used, which works well with iTerm2 and compatible terminals.
+
+### Supported Models
+This feature relies on the language model's ability to effectively use tools (function calling). It is best used with OpenAI models like `gpt-4-0613`, `gpt-3.5-turbo-0613`, and newer versions that are optimized for tool usage. While other models (Anthropic Claude, Google PaLM) will not crash the application if code execution is enabled for an assistant, they will not actually execute code.
+
+### Configuration
+To enable the Code Interpreter for an assistant, you need to configure it in your `gpt.yml` file (usually located at `~/.config/gpt-cli/gpt.yml`).
+
+1.  **Set `enable_code_execution: True` for your desired assistant.**
+2.  **Ensure the model used by the assistant is an OpenAI model capable of function/tool calling.**
+
+Example `gpt.yml` snippet for a Python code interpreter assistant:
+
+```yaml
+assistants:
+  python_interpreter:
+    model: gpt-4-0613 # Or another suitable OpenAI model
+    enable_code_execution: True
+    messages:
+      - { role: system, content: "You are a helpful assistant with access to a Python environment. You can execute Python code to help with user requests. You can install missing Python packages using the provided 'pip_install' tool. The user can see the code you are executing and its output. Pre-installed packages: numpy, matplotlib, scipy, scikit-learn, pandas, ipython, ipykernel." }
+```
+
+### Docker Setup and Usage
+
+The Code Interpreter **must** be run inside the provided Docker container for security and dependency management.
+
+1.  **Prepare your configuration (if customizing beyond defaults):**
+    If you don't have a `gpt.yml` file, you can create one. For example, in `~/.config/gpt-cli/gpt.yml` or a local `./gpt.yml` to be mounted into Docker.
+    ```bash
+    # mkdir -p ~/.config/gpt-cli # Ensure directory exists
+    # touch ~/.config/gpt-cli/gpt.yml # Create if it doesn't exist
+    ```
+    Edit this `gpt.yml` to add your OpenAI API key and the code interpreter assistant configuration as shown in the example above.
+
+2.  **Create a mount directory for persistent data (optional but recommended):**
+    This directory will be used to persist your `gpt.yml` (if you want to manage it outside the container), chat history, and logs across Docker runs.
+    ```bash
+    mkdir -p ./mnt 
+    ```
+    *(Ensure your `gpt.yml` has paths like `/mnt/gpt.log` and `/mnt/history` if using this mount point for those files, as these paths will be relative to the container's filesystem).*
+
+3.  **Build the Docker image:**
+    From the root of the `gpt-cli` repository:
+    ```bash
+    docker build -t gpt-cli .
+    ```
+
+4.  **Run the Docker container:**
+    ```bash
+    docker run --rm -it \
+        -v ./mnt:/mnt \
+        # Optional: Mount your local gpt.yml if you prefer to manage it outside ./mnt
+        # For example, if your gpt.yml is at ~/.config/gpt-cli/gpt.yml on your host:
+        # -v ~/.config/gpt-cli/gpt.yml:/root/.config/gpt-cli/gpt.yml \ 
+        gpt-cli python gptcli/gpt.py python_interpreter 
+        # Replace 'python_interpreter' with your assistant name
+    ```
+    - The `-v ./mnt:/mnt` mounts the `mnt` directory from your host into the container at `/mnt`. This allows `gpt.yml` (if placed or symlinked in `./mnt` and configured with paths like `/mnt/history`) and other data like logs/history to persist.
+    - The Dockerfile sets `GPTCLI_ALLOW_CODE_EXECUTION=1` internally, enabling the code execution capability.
+    - The entrypoint is `python gptcli/gpt.py`. You then specify your configured assistant name.
+
+### Key Interpreter Features
+- **Package Installation:** The interpreter assistant can use a `pip_install` function to install Python packages within the Docker session (e.g., if the model says `pip_install(package="requests")`).
+- **Plotting:** Matplotlib plots are automatically rendered as inline images in compatible terminals (e.g., iTerm2).
 
 ## Installation
 
@@ -147,7 +222,7 @@ assistants:
     ...
 ```
 
-You can override the parameters for the pre-defined assistants as well.
+You can override the parameters for the pre-defined assistants as well. You can also specify `history_file` and `log_file` for chat history and application logs. When using Docker, it's common to set these to paths within a mounted volume (e.g., `/mnt/history` and `/mnt/gpt.log`) to persist them outside the container.
 
 You can specify the default assistant to use by setting the `default_assistant` field. If you don't specify it, the default assistant is `general`. You can also specify the `model`, `temperature` and `top_p` to use for the assistant. If you don't specify them, the default values are used. These parameters can also be overridden by the command-line arguments.
 
@@ -171,6 +246,13 @@ $ gpt pirate
 > Arrrr
 Ahoy, matey! What be bringing ye to these here waters? Be it treasure or adventure ye seek, we be sailing the high seas together. Ready yer map and compass, for we have a long voyage ahead!
 ```
+
+## Known Issues and Limitations
+
+- **Code Interpreter Stability:** While efforts have been made to stabilize the IPython kernel used by the Code Interpreter, issues (like kernel hangs) could still occur, especially with complex code or rapid package installations. Testing in your environment is recommended.
+- **Model Support for Code Interpreter:** Code execution relies heavily on the model's ability to use tools/functions. It is primarily designed for and tested with OpenAI's function-calling models. Other models will not execute code.
+- **Price Tracking for Code Interpreter:** Token counting for OpenAI API calls involving function/tool usage is complex. The current price tracking might not be fully accurate for interactions involving the Code Interpreter.
+- **arm64 Docker:** The original author of the Code Interpreter feature noted potential instability with some Python packages on arm64 Docker. If you encounter issues on arm64, running with the `--no_price` flag (to disable price logging, which uses the Rich library) was suggested as a potential workaround for some instabilities.
 
 ## Other chat bots
 
