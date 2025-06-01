@@ -1,4 +1,5 @@
 import re
+import shutil
 from prompt_toolkit import PromptSession
 from prompt_toolkit.history import FileHistory
 from openai import OpenAIError, BadRequestError
@@ -32,11 +33,14 @@ Try `:?` for help.
 
 
 class StreamingMarkdownPrinter:
-    def __init__(self, console: Console, markdown: bool):
+    def __init__(self, console: Console, markdown: bool, user_input_provider: "CLIUserInputProvider"):
         self.console = console
         self.current_text = ""
         self.markdown = markdown
         self.live: Optional[Live] = None
+        self.current_lines = 0
+        self.terminal_height = shutil.get_terminal_size().lines
+        self.user_input_provider = user_input_provider
 
     def __enter__(self) -> "StreamingMarkdownPrinter":
         if self.markdown:
@@ -56,6 +60,22 @@ class StreamingMarkdownPrinter:
         else:
             self.console.print(Text(text, style="green"), end="")
 
+        self.current_lines += text.count("\n")
+        if self.current_lines >= self.terminal_height:
+            self._pause_and_prompt()
+
+    def _pause_and_prompt(self):
+        action = self.user_input_provider.request_pagination_input()
+        if action == "quit":
+            # Signal to stop printing further. This needs a proper mechanism.
+            # For now, we can set terminal_height to a very large number to prevent further pauses.
+            self.terminal_height = float('inf')
+        self.current_lines = 0
+        # Potentially refresh terminal height if user action is not quit
+        if action != "quit":
+            self.terminal_height = shutil.get_terminal_size().lines
+
+
     def __exit__(self, *args):
         if self.markdown:
             assert self.live
@@ -64,10 +84,10 @@ class StreamingMarkdownPrinter:
 
 
 class CLIResponseStreamer(ResponseStreamer):
-    def __init__(self, console: Console, markdown: bool):
+    def __init__(self, console: Console, markdown: bool, user_input_provider: "CLIUserInputProvider"):
         self.console = console
         self.markdown = markdown
-        self.printer = StreamingMarkdownPrinter(self.console, self.markdown)
+        self.printer = StreamingMarkdownPrinter(self.console, self.markdown, user_input_provider)
         self.first_token = True
 
     def __enter__(self):
@@ -85,9 +105,10 @@ class CLIResponseStreamer(ResponseStreamer):
 
 
 class CLIChatListener(ChatListener):
-    def __init__(self, markdown: bool):
+    def __init__(self, markdown: bool, user_input_provider: "CLIUserInputProvider"):
         self.markdown = markdown
         self.console = Console()
+        self.user_input_provider = user_input_provider
 
     def on_chat_start(self):
         console = Console(width=80)
@@ -117,7 +138,7 @@ class CLIChatListener(ChatListener):
             self.console.print(f"[red]Error: {type(e)}: {e}[/red]")
 
     def response_streamer(self) -> ResponseStreamer:
-        return CLIResponseStreamer(self.console, self.markdown)
+        return CLIResponseStreamer(self.console, self.markdown, self.user_input_provider)
 
 
 def parse_args(input: str) -> Tuple[str, Dict[str, Any]]:
@@ -143,6 +164,7 @@ class CLIUserInputProvider(UserInputProvider):
         self.prompt_session = PromptSession[str](
             history=CLIFileHistory(history_filename)
         )
+        self.pagination_active = False # Added for pagination mode
 
     def get_user_input(self) -> Tuple[str, Dict[str, Any]]:
         while (next_user_input := self._request_input()) == "":
@@ -192,6 +214,58 @@ class CLIUserInputProvider(UserInputProvider):
             )
         except KeyboardInterrupt:
             return ""
+
+    def request_pagination_input(self) -> str:
+        self.pagination_active = True
+        bindings = KeyBindings()
+        action_taken = ""
+
+        @bindings.add("space")
+        def _(event: KeyPressEvent):
+            nonlocal action_taken
+            action_taken = "continue"
+            event.app.exit(result="continue")
+
+        @bindings.add("q")
+        def _(event: KeyPressEvent):
+            nonlocal action_taken
+            action_taken = "quit"
+            event.app.exit(result="quit")
+
+        # Prompt the user and wait for input
+        # We use a simple prompt, not the main one, with specific keybindings
+        try:
+            # Ensure the prompt is displayed correctly. Rich might interfere.
+            # For simplicity, let's use a direct print for the prompt message
+            # and rely on prompt_toolkit for the input character.
+            print("[bold cyan]Press Space to continue, Q to quit...[/bold cyan]", end="", flush=True)
+            # The message to prompt_session.prompt should be minimal or empty
+            # as the main instruction is already printed.
+            result = self.prompt_session.prompt(
+                "", # Minimal prompt string
+                key_bindings=bindings,
+                is_password=False # To ensure input is not hidden
+            )
+            # If prompt_session.prompt returns due to keybinding exit, result is what's passed to event.app.exit
+            # If user presses Enter without a binding, it might return empty or with current buffer.
+            # We rely on action_taken set by our bindings.
+            if action_taken: # ưu tiên action_taken được set bởi keybindings
+                 result = action_taken
+            elif result == "": # Heuristic: Enter might have been pressed without specific binding hit
+                 result = "continue" # Default to continue if Enter is pressed
+
+        except KeyboardInterrupt: # Handle Ctrl+C during pagination prompt
+            result = "quit"
+        finally:
+            self.pagination_active = False
+            # Clear the prompt message line if possible or print newline
+            # This depends on how Rich and prompt_toolkit interact.
+            # A simple newline might be best to ensure cursor is on a new line.
+            print()
+
+
+        return result if result in ["continue", "quit"] else "continue"
+
 
     def _request_input(self):
         line = self.prompt()
