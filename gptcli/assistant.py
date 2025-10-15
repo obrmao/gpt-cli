@@ -52,6 +52,14 @@ DEFAULT_ASSISTANTS: Dict[str, AssistantConfig] = {
             }
         ],
     },
+    "cloze": {
+        "messages": [
+            {
+                "role": "system",
+                "content": "You are a language learning assistant. You generate a sentence in a specified language, then you create a cloze (fill-in-the-blank) question from it. The user will provide the missing word. You will then tell them if they are correct or not.",
+            }
+        ]
+    },
 }
 
 

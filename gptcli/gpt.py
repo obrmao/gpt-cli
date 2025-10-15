@@ -139,6 +139,13 @@ def parse_args(config: GptCliConfig):
         help="Print the version number and exit.",
     )
 
+    parser.add_argument(
+        "--language",
+        type=str,
+        default="English",
+        help="The language to use for the cloze assistant.",
+    )
+
     return parser.parse_args()
 
 
@@ -236,13 +243,44 @@ class CLIChatSession(ChatSession):
 
 def run_interactive(args, assistant):
     logger.info("Starting a new chat session. Assistant config: %s", assistant.config)
-    session = CLIChatSession(
-        assistant=assistant, markdown=args.markdown, show_price=args.show_price
-    )
-    history_filename = os.path.expanduser("~/.config/gpt-cli/history")
-    os.makedirs(os.path.dirname(history_filename), exist_ok=True)
-    input_provider = CLIUserInputProvider(history_filename=history_filename)
-    session.loop(input_provider)
+    if args.assistant_name == "cloze":
+        run_cloze(args, assistant)
+    else:
+        session = CLIChatSession(
+            assistant=assistant, markdown=args.markdown, show_price=args.show_price
+        )
+        history_filename = os.path.expanduser("~/.config/gpt-cli/history")
+        os.makedirs(os.path.dirname(history_filename), exist_ok=True)
+        input_provider = CLIUserInputProvider(history_filename=history_filename)
+        session.loop(input_provider)
+
+
+def run_cloze(args, assistant):
+    from rich.console import Console
+    from rich.prompt import Prompt
+
+    console = Console()
+    console.print(f"Welcome to Clozemaster! Language: {args.language}")
+
+    while True:
+        with console.status("Generating sentence..."):
+            response = simple_response(
+                assistant,
+                f"Generate a sentence in {args.language} and the word to be blanked out, separated by a pipe character `|`. For example: 'This is a test|test'.",
+                stream=False,
+            )
+        sentence, blanked_word = response.strip().split("|")
+        cloze_sentence = sentence.replace(blanked_word, "______")
+        console.print(f"Fill in the blank: {cloze_sentence}")
+        user_answer = Prompt.ask("Your answer")
+
+        if user_answer.lower() == blanked_word.lower():
+            console.print("[green]Correct![/green]")
+        else:
+            console.print(f"[red]Sorry, the correct answer is: {blanked_word}[/red]")
+
+        if Prompt.ask("Continue?", choices=["y", "n"], default="y") == "n":
+            break
 
 
 if __name__ == "__main__":
